@@ -14,7 +14,8 @@ import io.github.gcbond.openhc.connection.ScreenSpec
 import io.github.gcbond.openhc.settings.AppSettings
 
 /**
- * 设置页「画面」一组：帧率、界面大小、清晰度、全屏显示。分辨率不给选，一律按屏幕实际尺寸。改动在下次连接时生效。
+ * 设置页「画面」一组：帧率、界面大小、清晰度、全屏显示、保留底部状态栏（高德模式）。
+ * 分辨率不给选，一律按屏幕实际尺寸。改动在下次连接时生效。
  * 新的画面设置做成一行（[ChoiceRow] / [SwitchRow]）放进这一组。
  */
 @Composable
@@ -24,6 +25,7 @@ internal fun PictureSettingsSection(settings: AppSettings, screen: ScreenSpec) {
         UiScaleSetting(settings)
         ClaritySettingsSection()
         FullScreenSetting(settings)
+        KeepBottomBarSetting(settings)
     }
 }
 
@@ -78,5 +80,20 @@ internal fun FullScreenSetting(settings: AppSettings) {
     ) {
         on = it
         settings.fullScreen = it
+    }
+}
+
+/** 「保留底部状态栏（高德模式）」开关：画面一样铺满，但车机底部空调栏浮在画面之上、不被盖住。优先级高于全屏。 */
+@Composable
+internal fun KeepBottomBarSetting(settings: AppSettings) {
+    var on by remember { mutableStateOf(settings.keepBottomBar) }
+    SwitchRow(
+        title = stringResource(R.string.settings_keep_bottom_bar),
+        summary = stringResource(R.string.settings_keep_bottom_bar_summary),
+        checked = on,
+        description = stringResource(R.string.settings_keep_bottom_bar_hint),
+    ) {
+        on = it
+        settings.keepBottomBar = it
     }
 }

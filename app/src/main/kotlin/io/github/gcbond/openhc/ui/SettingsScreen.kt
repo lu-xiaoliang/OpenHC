@@ -50,7 +50,7 @@ private val RAIL_MIN = 700.dp
 
 /**
  * 设置页：顶栏左边「返回」和「设置」，正中深浅色切换，右边一句生效说明。宽屏左边是分类目录（画面、连接方式、启动、
- * 声音、方向盘按键、诊断），右边只显示选中的那一类；窄屏不排目录，各组从上到下排一列。版本行在最下面。
+ * 声音、方向盘按键、通话界面、诊断），右边只显示选中的那一类；窄屏不排目录，各组从上到下排一列。版本行在最下面。
  * 大部分设置下次连接时生效，个别项（自动连接、开机启动等）在各自说明里写了；回首页时有连接正用着旧设置会弹框提醒
  * （见 [io.github.gcbond.openhc.settings.ReconnectReminder]）。
  *
@@ -148,6 +148,7 @@ private enum class SettingsCategory(val label: Int) {
     STARTUP(R.string.settings_boot_title),
     AUDIO(R.string.settings_audio),
     KEYS(R.string.settings_media_keys),
+    CALL(R.string.settings_category_call),
     DIAGNOSTICS(R.string.settings_group_diagnostics),
 }
 
@@ -157,6 +158,7 @@ private fun SettingsCategory.glyph(): ImageVector = when (this) {
     SettingsCategory.STARTUP -> Glyphs.Power
     SettingsCategory.AUDIO -> Glyphs.Speaker
     SettingsCategory.KEYS -> Glyphs.Wheel
+    SettingsCategory.CALL -> Glyphs.Phone
     SettingsCategory.DIAGNOSTICS -> Glyphs.Document
 }
 
@@ -176,7 +178,6 @@ private fun CategoryContent(
             WirelessModeSetting(wireless)
             BluetoothAddressSection(settings, systemBluetoothAddress)
             LePairingSetting()
-            UsbAutoConnectSettingsSection()
             RestoreWifiSetting()
         }
         SettingsCategory.STARTUP ->
@@ -185,6 +186,7 @@ private fun CategoryContent(
             }
         SettingsCategory.AUDIO -> AudioSettingsSection()
         SettingsCategory.KEYS -> MediaKeySettingsSection()
+        SettingsCategory.CALL -> CallWindowSettingsSection()
         SettingsCategory.DIAGNOSTICS -> DiagnosticsSettingsSection()
     }
 }
@@ -225,7 +227,7 @@ private fun NavItem(category: SettingsCategory, selected: Boolean, onClick: () -
 private fun SettingsTopBar(onBack: () -> Unit, showHint: Boolean, modifier: Modifier = Modifier) {
     TopBar(
         start = {
-            TopBarButton(stringResource(R.string.action_back), onBack, glyph = Glyphs.Back)
+            TopBarButton(stringResource(R.string.action_back), onBack, modifier = Modifier.padding(start = HomeKeyAvoidance), glyph = Glyphs.Back)
             Spacer(Modifier.width(16.dp))
             PageTitle(stringResource(R.string.settings_title))
         },

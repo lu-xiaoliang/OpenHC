@@ -119,7 +119,8 @@ internal object ReconnectPolicy {
  *   断开（[onBluetoothDisconnected]）或重新连上才再拨。用户点了停止（[onSessionEnded]，扫码连上的也算）同样记作拨过，
  *   所以停止以后切走再回来不会被拨回去。投屏过、不是用户停的结束重新计次：首页说「打开 OpenHC 时会自动连」，回到界面就该连。
  * - 同一台手机两次拨号至少隔 [cooldownMillis]：车机拨号本身会让手机蓝牙「连上」，系统会再报一次连上，
- *   比亚迪的广播还要排队几秒，可能在这次拨号失败之后才到，不挡就会接着再拨。冷却里收到的「连上」不算新的一次蓝牙连接。
+ *   比亚迪的广播还要排队几秒，可能在这次拨号失败之后才到，不挡就会接着再拨。冷却里收到的「连上」不算新的一次蓝牙连接，
+ *   但 [Decision.Skip.retryInMillis] 会把到点补拨交给控制器（比亚迪定制）。
  */
 internal class ReconnectTriggers(private val cooldownMillis: Long = DEFAULT_COOLDOWN_MILLIS) {
 
@@ -127,8 +128,11 @@ internal class ReconnectTriggers(private val cooldownMillis: Long = DEFAULT_COOL
         /** 拨 [address]（大写的蓝牙地址）。真的开始拨了要调 [commitDial]。 */
         data class Dial(val address: String) : Decision()
 
-        /** 这次不拨，[reason] 写日志用。 */
-        data class Skip(val reason: String) : Decision()
+        /**
+         * 这次不拨，[reason] 写日志用。[retryInMillis] 非空是冷却剩余毫秒：到点还没连上就再拨一次（比亚迪定制）；
+         * null 是不带补拨的跳过（不是在记录里的手机、这次连接已经拨过等）。
+         */
+        data class Skip(val reason: String, val retryInMillis: Long? = null) : Decision()
     }
 
     private val lastDialAt = HashMap<String, Long>()
@@ -137,7 +141,7 @@ internal class ReconnectTriggers(private val cooldownMillis: Long = DEFAULT_COOL
     fun onBluetoothConnected(address: String, knownPhones: Set<String>, nowMillis: Long): Decision {
         val key = key(address)
         if (knownPhones.none { key(it) == key }) return Decision.Skip("不是用无线连成功过的手机")
-        coolingDown(key, nowMillis)?.let { return Decision.Skip("$it（多半是车机拨号让它连上的）") }
+        cooldownSkip(key, nowMillis)?.let { return it }
         dialedThisConnection.remove(key)
         return Decision.Dial(key)
     }
@@ -150,7 +154,7 @@ internal class ReconnectTriggers(private val cooldownMillis: Long = DEFAULT_COOL
         val key = lastPhone?.let(::key) ?: return Decision.Skip("还没有用无线连成功过的手机")
         if (knownPhones.none { key(it) == key }) return Decision.Skip("最近那台手机不在记录里")
         if (key in dialedThisConnection) return Decision.Skip("这次蓝牙连接里已经拨过，手机蓝牙重新连上车机时再拨")
-        coolingDown(key, nowMillis)?.let { return Decision.Skip(it) }
+        cooldownSkip(key, nowMillis)?.let { return it }
         return Decision.Dial(key)
     }
 
@@ -173,14 +177,21 @@ internal class ReconnectTriggers(private val cooldownMillis: Long = DEFAULT_COOL
         }
     }
 
-    private fun coolingDown(key: String, nowMillis: Long): String? {
+    /** 冷却里返回带剩余毫秒的 [Decision.Skip]（交给控制器到点补拨）；冷却过了返回 null。 */
+    private fun cooldownSkip(key: String, nowMillis: Long): Decision.Skip? {
         val last = lastDialAt[key] ?: return null
-        return if (nowMillis - last < cooldownMillis) "${(nowMillis - last) / 1000} 秒前刚拨过这台手机" else null
+        val elapsed = nowMillis - last
+        val remaining = cooldownMillis - elapsed
+        if (remaining <= 0) return null
+        return Decision.Skip(
+            "${elapsed / 1000} 秒前刚拨过这台手机（车机拨号会让手机蓝牙再报一次「连上」），${remaining / 1000} 秒后还没连上就再拨一次",
+            retryInMillis = remaining,
+        )
     }
 
     private fun key(address: String) = address.trim().uppercase()
 
     companion object {
-        const val DEFAULT_COOLDOWN_MILLIS = 60_000L
+        const val DEFAULT_COOLDOWN_MILLIS = 20_000L
     }
 }

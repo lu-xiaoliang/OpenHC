@@ -4,7 +4,6 @@ import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
-import android.hardware.usb.UsbManager
 import android.net.Uri
 import android.os.Build
 import android.provider.Settings
@@ -12,10 +11,7 @@ import androidx.core.content.ContextCompat
 import androidx.core.content.edit
 import androidx.core.net.toUri
 import io.github.gcbond.openhc.MainActivity
-import io.github.gcbond.openhc.connection.UsbAutoConnect
 import io.github.gcbond.openhc.platform.log.Log
-import io.github.gcbond.openhc.platform.usb.PhoneUsbMode
-import io.github.gcbond.openhc.platform.usb.UsbDescriber
 import io.github.gcbond.openhc.settings.WirelessPreferences
 import io.github.gcbond.openhc.wireless.WirelessPermissions
 
@@ -94,27 +90,10 @@ internal object BootStart {
         return WirelessPermissions.missing(sdk, granted).isEmpty() && WirelessPermissions.advertise(sdk).all(granted)
     }
 
-    /** 开机打开界面以后要不要进入等插线，见 [BootStartPolicy.waitForCable]。 */
-    fun waitForCable(context: Context): Boolean = BootStartPolicy.waitForCable(
-        phonePlugged = phonePlugged(context),
-        usbAutoConnect = UsbAutoConnect.isEnabled(context),
-        wirelessWanted = wirelessWanted(context),
-    )
-
     /** 开机后无线要不要自动连手机（只看设置）。 */
     fun wirelessWanted(context: Context): Boolean {
         val wireless = WirelessPreferences(context)
         return BootStartPolicy.wirelessWanted(wireless.wiredOnly, wireless.connectOnBluetooth)
-    }
-
-    /** 车机上插着能走有线的华为 / 荣耀手机（普通状态，或开着 USB 调试、等用户关掉）。 */
-    fun phonePlugged(context: Context): Boolean {
-        val usb = context.getSystemService(Context.USB_SERVICE) as? UsbManager ?: return false
-        return try {
-            usb.deviceList.values.any { UsbDescriber.phoneMode(it) in PLUGGED_MODES }
-        } catch (e: RuntimeException) {
-            false
-        }
     }
 
     /** 有悬浮窗权限（安卓 10 起开机时打开界面要它）。 */
@@ -177,7 +156,6 @@ internal object BootStart {
     private fun prefs(context: Context) =
         context.applicationContext.getSharedPreferences(PREFS_FILE, Context.MODE_PRIVATE)
 
-    private val PLUGGED_MODES = setOf(PhoneUsbMode.NORMAL, PhoneUsbMode.USB_DEBUGGING)
     private const val PREFS_FILE = "openhc-boot"
     private const val KEY_LAST_BOOT = "last_boot"
     private const val KEY_SILENT = "silent_connect"

@@ -76,7 +76,7 @@ import kotlinx.coroutines.flow.update
 
 /**
  * 无线投屏（扫码 → 蓝牙 → 车机开热点 → 投屏）的总调度。进程内唯一（应用对象持有），有连接期间由前台服务
- * [WirelessService] 保活。和有线的 [io.github.gcbond.openhc.connection.ConnectionController] 互斥：同时只能有一种连接。
+ * [WirelessService] 保活。车机不支持有线，本应用只走无线这一条连接。
  *
  * 一次连接的接线：
  * 1. 检查条件（系统能开本地热点、身份资产、车机真实蓝牙地址、蓝牙开着、运行时权限、信任库、画布），
@@ -203,6 +203,8 @@ class WirelessController(
     /** 正在等界面带到前台再拨（那 1.5 秒里别的入口不拨，免得拨成另一台）。 */
     private var waitingForUi = false
     private var autoRetry: Runnable? = null
+    /** 比亚迪定制：冷却里的「连上」到点补拨的定时器（[cancelAutoRetry] 一并取消）。 */
+    private var dialRetry: Runnable? = null
     private var lastWiredActive = false
 
     /**
@@ -514,9 +516,10 @@ class WirelessController(
             return blocked(kind, WirelessNotice.StartFailed("没有配对过的手机"), AutoHold.NO_PAIRED_PHONE)
         }
         val fullScreen = settings.fullScreen
+        val keepBottomBar = settings.keepBottomBar
         val display = try {
             DisplayPlan.resolve(
-                io.github.gcbond.openhc.connection.DisplayArea.screenFor(app, fullScreen),
+                io.github.gcbond.openhc.connection.DisplayArea.screenFor(app, fullScreen, keepBottomBar),
                 io.github.gcbond.openhc.connection.ResolutionChoice.Auto,
                 settings.fps,
                 settings.uiScalePercent,
@@ -525,7 +528,12 @@ class WirelessController(
             return blocked(kind, WirelessNotice.StartFailed("屏幕参数不对：${e.message}"), AutoHold.START_FAILED)
         }
         io.github.gcbond.openhc.connection.DisplayArea.activeFullScreen = fullScreen
-        Log.i(TAG, "画布 ${display.width}x${display.height}（全屏${if (fullScreen) "开" else "关"}）")
+        io.github.gcbond.openhc.connection.DisplayArea.activeKeepBottomBar = keepBottomBar
+        Log.i(
+            TAG,
+            "画布 ${display.width}x${display.height}（全屏${if (fullScreen) "开" else "关"}）" +
+                if (keepBottomBar) "（保留底部状态栏）" else "",
+        )
         val clarity = ClarityPreferences(app).clarity
         val audio = AudioPreferences(app).toSettings()
         val beacon = if (kind == Kind.RECONNECT) null else beaconPlan(kind, adapter)
@@ -671,7 +679,10 @@ class WirelessController(
         when (val decision = triggers.onUiShown(last, wirelessPrefs.knownPhones, SystemClock.elapsedRealtime())) {
             is ReconnectTriggers.Decision.Dial ->
                 beginReconnect(decision.address, "$why（手机蓝牙${if (connected == true) "连着" else "连没连着查不到"}）", preemptWired = connected == true)
-            is ReconnectTriggers.Decision.Skip -> Log.i(TAG, "不自动拨（$why）：${decision.reason}")
+            is ReconnectTriggers.Decision.Skip -> {
+                Log.i(TAG, "不自动拨（$why）：${decision.reason}")
+                decision.retryInMillis?.let { scheduleCooldownDial(last, it) }
+            }
         }
     }
 
@@ -679,7 +690,10 @@ class WirelessController(
         Log.i(TAG, "手机蓝牙连上了车机（${MacText.mask(address)}）")
         when (val decision = triggers.onBluetoothConnected(address, wirelessPrefs.knownPhones, SystemClock.elapsedRealtime())) {
             is ReconnectTriggers.Decision.Dial -> beginReconnect(decision.address, "手机蓝牙连上了", preemptWired = true)
-            is ReconnectTriggers.Decision.Skip -> Log.i(TAG, "手机蓝牙连上了，不拨：${decision.reason}")
+            is ReconnectTriggers.Decision.Skip -> {
+                Log.i(TAG, "手机蓝牙连上了，不拨：${decision.reason}")
+                decision.retryInMillis?.let { scheduleCooldownDial(address, it) }
+            }
         }
     }
 
@@ -851,10 +865,58 @@ class WirelessController(
     }
 
     private fun cancelAutoRetry() {
-        val retry = autoRetry ?: return
-        handler.removeCallbacks(retry)
-        autoRetry = null
-        autoRetryPending = false
+        autoRetry?.let {
+            handler.removeCallbacks(it)
+            autoRetry = null
+            autoRetryPending = false
+        }
+        cancelDialRetry()
+    }
+
+    // ---------------------------------------------------------------- 比亚迪定制：冷却里的「连上」到点补拨
+
+    /**
+     * 冷却期内又收到一次「手机蓝牙连上车机」（多半是车机拨号让手机再报一次连上），不立刻拨，
+     * 挂一个到点补拨：到冷却结束时手机还连着、又没别的连接在跑，就自己补拨一次。
+     */
+    private fun scheduleCooldownDial(address: String, retryInMillis: Long) {
+        val adapter = BluetoothStatus.adapter(app) ?: return
+        val name = phoneName(adapter, address) ?: return
+        Log.i(TAG, "冷却还有 ${retryInMillis / 1000} 秒：到点还没连上就自己再拨一次（${MacText.mask(address)}）")
+        scheduleDialRetry(ReconnectTarget(address, name), retryInMillis)
+    }
+
+    /** 同一个补拨定时器只保留一个：再挂一次先撤掉上一次。 */
+    private fun scheduleDialRetry(target: ReconnectTarget, delayMillis: Long) {
+        cancelDialRetry()
+        dialRetry = Runnable {
+            dialRetry = null
+            retryDial(target)
+        }.also { handler.postDelayed(it, delayMillis) }
+    }
+
+    private fun cancelDialRetry() {
+        dialRetry?.let { handler.removeCallbacks(it) }
+        dialRetry = null
+    }
+
+    /** 到点了：手机蓝牙还连在车机上、用户没停、也没有别的连接，才补拨（前置校验复用 [beginReconnect]）。 */
+    private fun retryDial(target: ReconnectTarget) {
+        if (userStopped) {
+            Log.i(TAG, "冷却到点：用户已停止，不补拨（${MacText.mask(target.address)}）")
+            return
+        }
+        val adapter = BluetoothStatus.adapter(app)
+        if (adapter == null) {
+            Log.i(TAG, "冷却到点：车机没有蓝牙，不补拨（${MacText.mask(target.address)}）")
+            return
+        }
+        if (phoneConnected(adapter, target.address) != true) {
+            Log.i(TAG, "冷却到点：手机蓝牙已经不在车机上了，不补拨（${MacText.mask(target.address)}）")
+            return
+        }
+        Log.i(TAG, "冷却到点：补拨手机（${MacText.mask(target.address)}）")
+        beginReconnect(target.address, "冷却到点补拨", preemptWired = true)
     }
 
     private fun setAutoHold(hold: AutoHold?) {
@@ -1333,8 +1395,8 @@ class WirelessController(
         /** 选了车机自带热点却没填名称密码。 */
         const val CAR_HOTSPOT_MISSING = "无线方式选了「车机自带热点」，但还没在设置里填热点名和密码"
 
-        /** 同一台手机两次车机主动回连之间至少隔这么久。 */
-        const val RECONNECT_COOLDOWN_MS = 60_000L
+        /** 同一台手机两次车机主动回连之间至少隔这么久（比亚迪定制：对齐 B 包 20 秒，冷却里再收到「连上」就到点补拨）。 */
+        const val RECONNECT_COOLDOWN_MS = 20_000L
 
         /** 车机主动回连时界面不在前台：带到前台后等这么久再拨（界面一般 1 秒内出来；出不来也照拨）。 */
         const val SURFACE_WAIT_MS = 1_500L

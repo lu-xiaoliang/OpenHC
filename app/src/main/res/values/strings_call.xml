@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- 通话窗口无障碍服务 -->
+    <string name="call_window_service_description">只在手机通话期间看一下车机弹出了哪个窗口。车机自己的蓝牙电话界面弹出来时，帮它按一次返回收起来，免得盖在投屏上。不读取任何界面内容。</string>
+    <string name="call_window_service_label">手车互联 通话窗</string>
+    <string name="settings_category_call">通话界面</string>
+    <string name="settings_group_call_window">原车通话界面</string>
+    <string name="settings_call_window_title">通话时收起原车电话界面</string>
+    <string name="settings_call_window_hint">在投屏里打电话时，车机自带的电话界面会弹出来盖在上面。开启下面这个无障碍服务后，我们用按键的方式把它收回去（普通应用没有权限直接隐藏别人的窗口）。不用了随时可以关掉。</string>
+    <string name="settings_call_window_summary">%1$s</string>
+    <string name="settings_call_window_on">无障碍服务：已开启，通话时会自动收起原车电话界面</string>
+    <string name="settings_call_window_off">无障碍服务：未开启（不开也能正常投屏，只是原车电话界面还会弹出来）</string>
+    <string name="settings_call_window_button">打开无障碍设置</string>
+</resources>

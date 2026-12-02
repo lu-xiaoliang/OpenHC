@@ -44,6 +44,15 @@ class AppSettings(context: Context) {
         get() = prefs.getBoolean(KEY_FULL_SCREEN, true)
         set(value) = prefs.edit { putBoolean(KEY_FULL_SCREEN, value) }
 
+    /**
+     * 「保留底部状态栏（高德模式）」：开时投屏画面一样铺满整屏，但车机底部的空调 / 状态栏浮在画面之上、
+     * 不被盖住（像车机自带的高德导航那样）。优先级高于「全屏显示」：开着它就不必管全屏开关。
+     * 下次连接生效。
+     */
+    var keepBottomBar: Boolean
+        get() = prefs.getBoolean(KEY_KEEP_BOTTOM_BAR, false)
+        set(value) = prefs.edit { putBoolean(KEY_KEEP_BOTTOM_BAR, value) }
+
     /** 界面用深色（默认）还是浅色：页面顶上的太阳 / 月亮切换。 */
     var darkTheme: Boolean
         get() = prefs.getBoolean(KEY_DARK_THEME, true)
@@ -62,6 +71,7 @@ class AppSettings(context: Context) {
         const val KEY_USB_ATTACH_ACCEPTED = "usb_attach_accepted"
         const val KEY_NOTIFICATION_ASKED = "notification_permission_asked"
         const val KEY_FULL_SCREEN = "full_screen"
+        const val KEY_KEEP_BOTTOM_BAR = "keep_bottom_bar"
         const val KEY_DARK_THEME = "dark_theme"
     }
 }

@@ -10,7 +10,6 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.clickable
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -22,8 +21,6 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import io.github.gcbond.openhc.R
-import io.github.gcbond.openhc.connection.UsbAutoConnect
-import io.github.gcbond.openhc.platform.net.VpnConsent
 import io.github.gcbond.openhc.settings.WirelessPreferences
 import io.github.gcbond.openhc.startup.BootOutcome
 import io.github.gcbond.openhc.startup.BootRecord
@@ -45,14 +42,11 @@ internal fun BootStartSettingsSection(autoConnect: Boolean = false, extraRows: @
     var enabled by remember(context) { mutableStateOf(BootStart.isEnabled(context)) }
     var silent by remember(context) { mutableStateOf(BootStart.isSilent(context)) }
     var notifications by remember(context) { mutableStateOf(notificationsGranted(context)) }
-    val vpnGranted = remember(context) { VpnConsent.isGranted(context) }
     var overlay by remember(context) { mutableStateOf(BootStart.canDrawOverlays(context)) }
     val record = remember(context) { BootStart.lastRecord(context) }
     val installedAt = remember(context) { BootStart.installedAtMillis(context) }
     // 自动连接手机在同一页里能切换：跟着 [autoConnect] 重算。
     val wirelessWanted = remember(context, autoConnect) { BootStart.wirelessWanted(context) }
-    val usbChanges by UsbAutoConnect.changes.collectAsState()
-    val usbAutoConnect = remember(context, usbChanges) { UsbAutoConnect.isEnabled(context) }
     // 从系统设置页回来时重查悬浮窗权限。
     val settingsPage = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) {
         overlay = BootStart.canDrawOverlays(context)
@@ -74,26 +68,18 @@ internal fun BootStartSettingsSection(autoConnect: Boolean = false, extraRows: @
         }
         if (!opened) Toast.makeText(context, noSettingsPage, Toast.LENGTH_LONG).show()
     }
-    // 静默时系统没有本地热点（安卓 8.0 以下，用不了无线）就只等插线，见 SilentConnectPolicy.route。
+    // 静默时系统没有本地热点（安卓 8.0 以下，用不了无线）就不做静默连接，见 SilentConnectPolicy.route。
     val hotspotSupported = WirelessNetworkPlan.hotspotSupported(Build.VERSION.SDK_INT)
-    // 开机后等不等插线（见 BootStartPolicy.waitForCable，开机时插着手机的情况不在这里说）、无线怎么自动连；静默时在后台。
+    // 开机后无线怎么自动连；静默时在后台。
     val afterBoot = when {
         silent && (!wirelessWanted || !hotspotSupported) -> R.string.settings_boot_silent_wired
         !wirelessWanted -> R.string.settings_boot_wired
-        usbAutoConnect -> if (silent) R.string.settings_boot_silent_wireless_both else R.string.settings_boot_wireless_both
         else -> if (silent) R.string.settings_boot_silent_wireless_blocked else R.string.settings_boot_wireless_blocked
     }
-    // 静默那一行的提示：开机自动打开关着时它不起作用；开着时说还缺什么（VPN 授权只影响先等插线的情况）。
-    val waitsForCable = !hotspotSupported ||
-        BootStartPolicy.waitForCable(
-            phonePlugged = false,
-            usbAutoConnect = usbAutoConnect,
-            wirelessWanted = wirelessWanted,
-        )
+    // 静默那一行的提示：开机自动打开关着时它不起作用；开着时说还缺什么。
     val silentNote = when {
         !enabled -> stringResource(R.string.settings_boot_silent_needs_boot)
         !silent -> null
-        waitsForCable && !vpnGranted -> stringResource(R.string.settings_boot_silent_needs_vpn)
         !notifications -> stringResource(R.string.settings_boot_silent_needs_notifications)
         else -> null
     }

@@ -36,6 +36,7 @@ internal fun ProjectionScreen(
             onInput = onInput,
             modifier = Modifier.fillMaxSize(),
             fullScreen = io.github.gcbond.openhc.connection.DisplayArea.activeFullScreen,
+            keepBottomBar = io.github.gcbond.openhc.connection.DisplayArea.activeKeepBottomBar,
             touchResetKey = touchResets,
         )
         if (!state.firstFrame) {

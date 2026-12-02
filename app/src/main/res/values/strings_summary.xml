@@ -5,6 +5,7 @@
     <string name="settings_ui_scale_summary">手机的图标、文字显得太大时调小</string>
     <string name="settings_clarity_summary">越高越清楚，手机越容易发烫</string>
     <string name="settings_full_screen_summary">画面底部被车机的悬浮栏挡住时关掉</string>
+    <string name="settings_keep_bottom_bar_summary">让空调栏浮在画面上，像高德那样</string>
     <string name="settings_media_keys_summary">用方向盘切歌、暂停手机音乐</string>
 
     <string name="settings_wireless_wired_only_summary">关掉无线，只能插线用</string>

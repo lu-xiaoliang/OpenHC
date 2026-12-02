@@ -82,6 +82,27 @@ class ReconnectPolicyTest {
     }
 
     @Test
+    fun cooldownSkipCarriesRemainingMillisForRedial() {
+        // 比亚迪定制：冷却里的 Skip 带上剩余毫秒，交给控制器到点补拨。
+        val t = ReconnectTriggers(cooldownMillis = 20_000)
+        t.dialNow(t.onBluetoothConnected(phone, known, 0), 0)
+        val skip = t.onBluetoothConnected(phone, known, 5_000) as Decision.Skip
+        assertEquals(15_000L, skip.retryInMillis, "冷却剩余毫秒交给控制器到点补拨")
+        assertTrue(skip.reason.contains("秒后还没连上就再拨一次"))
+        // 非冷却原因的 Skip 不带补拨时间。
+        val notKnown = t.onBluetoothConnected(other, known, 5_000) as Decision.Skip
+        assertEquals(null, notKnown.retryInMillis)
+    }
+
+    @Test
+    fun defaultCooldownIsTwentySeconds() {
+        val t = ReconnectTriggers()
+        t.commitDial(phone, 0)
+        assertIs<Decision.Skip>(t.onBluetoothConnected(phone, known, 19_999))
+        assertEquals(Decision.Dial(phone), t.onBluetoothConnected(phone, known, 20_000))
+    }
+
+    @Test
     fun aDialThatNeverStartedLeavesNoTrace() {
         // 问了、但没拨成（例如界面没出来）：不占冷却、不算这次拨过，补上条件后马上还能拨。
         val t = ReconnectTriggers(cooldownMillis = 60_000)

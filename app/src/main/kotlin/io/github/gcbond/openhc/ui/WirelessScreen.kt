@@ -153,12 +153,11 @@ private fun QrAndPin(qr: String, pin: String?, size: QrPinSize) {
     }
 }
 
-/** 等扫码时的文字：怎么扫、也可以插线，要注意的事，无线方式和广播情况。 */
+/** 等扫码时的文字：怎么扫，要注意的事，无线方式和广播情况。 */
 @Composable
 private fun ScanTexts(state: WirelessUiState) {
     val compact = LocalCompact.current
     BodyText(wirelessHint(state))
-    Line(stringResource(R.string.home_connect_or_cable), Palette.Muted)
     if (state.addressMismatch) Line(stringResource(R.string.wireless_warning_manual_address), Palette.Warn)
     state.notice?.let { Line(wirelessNoticeText(it), Palette.Warn) }
     Line(wirelessNetworkText(state), Palette.Muted)

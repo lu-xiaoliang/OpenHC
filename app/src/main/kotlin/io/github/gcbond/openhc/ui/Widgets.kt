@@ -134,6 +134,13 @@ internal fun TopBarButton(text: String, onClick: () -> Unit, modifier: Modifier 
 }
 
 /**
+ * 车机 home 键避让：首页「设置」和设置页「返回」按钮统一右移 1.5 个按钮高度。
+ * 车机 home 键在这两个按钮的默认位置有物理冲突，右移让开；按钮高度随紧凑模式变化，按比例算。
+ */
+internal val HomeKeyAvoidance: Dp
+    @Composable get() = (if (LocalCompact.current) 44.dp else 50.dp) * 1.5f
+
+/**
  * 顶栏：左边 [start]，右边 [end]，正中是深浅色切换。宽度不够把切换摆正中时（竖屏、小屏），切换挪到右边那组的前面。
  */
 @Composable

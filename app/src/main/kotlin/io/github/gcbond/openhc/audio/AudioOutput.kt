@@ -2,6 +2,7 @@ package io.github.gcbond.openhc.audio
 
 import android.content.Context
 import android.os.SystemClock
+import io.github.gcbond.openhc.callwindow.CallWindowWatcher
 import io.github.gcbond.openhc.core.dmsdp.audio.AudioBus
 import io.github.gcbond.openhc.core.dmsdp.audio.AudioCodec
 import io.github.gcbond.openhc.core.dmsdp.audio.AudioEndReason
@@ -129,6 +130,12 @@ internal class AudioOutput(
                     null -> null
                 }
                 if (phase != null) focusController()?.callStateChanged(phase)
+                // 比亚迪定制：通话真正接起才开始瞄原车电话界面，挂断就停；响铃还没接通，不插手。
+                when (event.phase) {
+                    PhoneCallPhase.ACTIVE -> CallWindowWatcher.setCallActive(true, attemptId, app)
+                    PhoneCallPhase.IDLE -> CallWindowWatcher.setCallActive(false, attemptId, app)
+                    else -> Unit
+                }
             }
             is AudioEvent.PhoneVoiceState -> focusController()?.assistantStateChanged(event.active)
             is AudioEvent.StreamRouted ->
@@ -206,6 +213,8 @@ internal class AudioOutput(
             streams.values.toList().also { streams.clear() }
         }
         for (stream in all) stream.finish()
+        // 比亚迪定制：连接结束也算通话结束，停止瞄原车电话界面。
+        CallWindowWatcher.setCallActive(false, attemptId, app)
         // 各路的「停止出声」已经投给焦点控制；它在这些之后放掉全部焦点、停线程。
         synchronized(lock) { focus.also { focus = null } }?.close()
         synchronized(lock) { capture }?.close()

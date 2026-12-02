@@ -24,6 +24,7 @@ fun ProjectionSurface(
     modifier: Modifier = Modifier,
     immersive: Boolean = true,
     fullScreen: Boolean = true,
+    keepBottomBar: Boolean = false,
     touchResetKey: Int = 0,
 ) {
     val latestOnInput by rememberUpdatedState(onInput)
@@ -35,6 +36,7 @@ fun ProjectionSurface(
         onRelease = { view -> view.attachDecoder(null) },
         update = { view ->
             view.fullScreen = fullScreen
+            view.keepBottomBar = keepBottomBar
             view.immersive = immersive
             view.setVideoSize(videoWidth, videoHeight)
             view.attachDecoder(decoder)

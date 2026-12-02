@@ -2,7 +2,7 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     xmlns:tools="http://schemas.android.com/tools">
 
-    <!-- 和手机之间的 TCP/UDP（经 USB 网卡）。 -->
+    <!-- 和手机之间的 TCP/UDP（经车机热点）。 -->
     <uses-permission android:name="android.permission.INTERNET" />
     <!-- 连接期间留在前台，切到后台不断（安卓 9 起要声明）。 -->
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
@@ -10,8 +10,7 @@
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_CONNECTED_DEVICE" />
     <!--
         安卓 14 起 connectedDevice 类型的前台服务还要满足运行时前置条件之一（声明几种网络类普通权限之一、
-        拿到蓝牙运行时权限，或已有 USB 设备授权）。开始等插线时手机还没插上、没有 USB 授权可用，
-        所以声明这个普通权限（安装即授予）来满足；本应用不用它改任何网络设置。
+        或拿到蓝牙运行时权限）。这里声明这个普通权限（安装即授予）来满足；本应用不用它改任何网络设置。
     -->
     <uses-permission android:name="android.permission.CHANGE_NETWORK_STATE" />
     <!-- 安卓 13 起显示前台服务通知要用户授权；拒绝了连接照常进行，只是看不到通知。 -->
@@ -69,11 +68,6 @@
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
     <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
 
-    <!-- 有线连接要车机支持 USB 主机模式；不支持的车机仍可安装，只是用不了有线。 -->
-    <uses-feature
-        android:name="android.hardware.usb.host"
-        android:required="false" />
-
     <!-- 比亚迪车机「选择禁止后台启动项」对话框：安卓 11 起要声明，才查得到车机上有没有它（设置 → 启动）。 -->
     <queries>
         <intent>
@@ -93,7 +87,7 @@
 
         <!--
             车机屏幕可能会旋转、切换昼夜，界面自己处理，不重建 Activity。
-            singleTop：插线拉起时（会话中途手机重新枚举也会再拉一次）交给已有的界面（onNewIntent），不叠新界面。
+            singleTop：开机或手机连上拉起时交给已有的界面（onNewIntent），不叠新界面。
         -->
         <activity
             android:name=".MainActivity"
@@ -106,24 +100,6 @@
             </intent-filter>
         </activity>
 
-        <!--
-            插线就连（设置「插线时不再弹窗」，默认关，开关启停这个别名）：启用时插上华为、荣耀手机，系统问用不用本应用打开，
-            授权框也带「默认使用」勾选框；勾过以后系统直接授权并拉起 MainActivity。停用时系统不认本应用能处理手机，
-            插线不拉起，框里也没有「默认使用」。
-        -->
-        <activity-alias
-            android:name=".UsbAttachAlias"
-            android:enabled="false"
-            android:exported="true"
-            android:targetActivity=".MainActivity">
-            <intent-filter>
-                <action android:name="android.hardware.usb.action.USB_DEVICE_ATTACHED" />
-            </intent-filter>
-            <meta-data
-                android:name="android.hardware.usb.action.USB_DEVICE_ATTACHED"
-                android:resource="@xml/usb_device_filter" />
-        </activity-alias>
-
         <!-- 开机自动打开（设置里的开关启停它，默认停用）：开机广播只有系统能发。 -->
         <receiver
             android:name=".startup.BootStartReceiver"
@@ -134,12 +110,6 @@
             </intent-filter>
         </receiver>
 
-        <!-- 有线投屏的前台服务：只由本应用自己启动。 -->
-        <service
-            android:name=".connection.ConnectionService"
-            android:exported="false"
-            android:foregroundServiceType="connectedDevice" />
-
         <!-- 无线投屏的前台服务：只由本应用自己启动。 -->
         <service
             android:name=".wireless.WirelessService"
@@ -148,7 +118,7 @@
 
         <!--
             蓝牙连上自动连接：手机的经典蓝牙连上 / 断开车机时，由系统广播叫醒本应用。默认不启用，设置里打开
-            「蓝牙连上自动连接」（且没开「只用数据线连接」）时才启用，免得连别的蓝牙设备也把本应用拉起来。
+            「蓝牙连上自动连接」时才启用，免得连别的蓝牙设备也把本应用拉起来。
             这两个广播只有系统能发，所以导出也无妨（不导出的话系统蓝牙进程发的广播收不到）。
         -->
         <receiver
@@ -160,5 +130,22 @@
                 <action android:name="android.bluetooth.device.action.ACL_DISCONNECTED" />
             </intent-filter>
         </receiver>
+
+        <!--
+            通话时收起原车电话界面的无障碍服务：系统级服务，只由用户去系统设置里开关，不要自己拉起。
+            BIND_ACCESSIBILITY_SERVICE 是系统签名权限，只有系统能绑定，导出无妨。
+        -->
+        <service
+            android:name=".callwindow.CallWindowService"
+            android:exported="true"
+            android:label="@string/call_window_service_label"
+            android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE">
+            <intent-filter>
+                <action android:name="android.accessibilityservice.AccessibilityService" />
+            </intent-filter>
+            <meta-data
+                android:name="android.accessibilityservice"
+                android:resource="@xml/call_window_service" />
+        </service>
     </application>
 </manifest>

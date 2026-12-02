@@ -6,8 +6,8 @@ import io.github.gcbond.openhc.core.session.SessionEvent
 import io.github.gcbond.openhc.core.session.VideoParameters
 import io.github.gcbond.openhc.platform.usb.WiredEndReason
 
-// 连接状态：会话事件、有线状态和本机操作归并成界面看的一份状态。本文件是纯逻辑，不引用安卓类，
-// 由 JVM 单元测试覆盖；接线（谁在什么线程上产生这些输入）见 ConnectionController。
+// 连接状态：会话事件和本机操作归并成界面看的一份状态。本文件是纯逻辑，不引用安卓类，
+// 由 JVM 单元测试覆盖；无线接线（谁在什么线程上产生这些输入）见 WirelessController。
 
 /** 首页显示的连接阶段。 */
 enum class Phase {
@@ -124,8 +124,8 @@ sealed class Notice {
 }
 
 /**
- * 有线状态（platform 的 WiredState）在应用里的对应。先在接线处映射过来再归并：
- * 平台层「已连通」状态的构造不对外，测试里造不出来。
+ * 连接状态在应用里的对应（沿用原数据模型，车机不再产生有线输入，恒为 IDLE）。
+ * 保留这些类型是为了兼容投屏、设置等界面共用的渲染结构。
  */
 sealed class WiredProgress {
     object WaitingForPhone : WiredProgress()

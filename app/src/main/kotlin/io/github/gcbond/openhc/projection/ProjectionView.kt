@@ -206,9 +206,18 @@ class ProjectionView @JvmOverloads constructor(
     /** 「全屏显示」：false 时只藏状态栏、保留底部导航栏（见 [SystemBars.hide]）。在 [immersive] 之前设。 */
     var fullScreen: Boolean = true
 
+    /** 「保留底部状态栏（高德模式）」：铺满整屏但底部空调栏浮在画面之上；在 [immersive] 之前设。 */
+    var keepBottomBar: Boolean = false
+        set(value) {
+            if (field == value) return
+            field = value
+            // 连接开始时就锁定了，投屏页组合时才设；如果这会儿已经挂上窗口且在沉浸，按新形态重新处理一次。
+            if (isAttachedToWindow && immersive) hideSystemBars()
+        }
+
     private fun hideSystemBars() {
         val window = hostWindow() ?: return
-        SystemBars.hide(window, this, fullScreen)
+        SystemBars.hide(window, this, fullScreen, keepBottomBar)
         barsHidden = true
     }
 
