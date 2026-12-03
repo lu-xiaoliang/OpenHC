@@ -101,6 +101,12 @@ class AudioPlaybackLogicTest {
     }
 
     @Test
+    fun queueExposesTheCatchUpTarget() {
+        val queue = AudioJitterQueue(startFrames = 100, targetFrames = 300, maxFrames = 500)
+        assertEquals(300, queue.target, "播放器快放追赶的目标就是队列的追赶目标")
+    }
+
+    @Test
     fun pcmCopyKeepsWholeFramesAndSwapsBigEndian() {
         val data = byteArrayOf(9, 0x12, 0x34, 0x56, 0x78, 0x01, 0x02, 0x03, 0x04, 0x05, 0x06)
         assertContentEquals(byteArrayOf(0x12, 0x34, 0x56, 0x78, 0x01, 0x02, 0x03, 0x04), PcmBytes.copyLittleEndian(data, 1, 10, 4, bigEndian = false))

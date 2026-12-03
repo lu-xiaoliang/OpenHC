@@ -9,12 +9,11 @@ import kotlin.concurrent.withLock
  * 播放前的缓冲（纯逻辑，不引用安卓类，可在电脑上测）：生产者（协议线程）[offer]，播放线程 [take]。
  *
  * - **起播**：攒到 [startFrames] 才开始放出数据，之后来多少放多少；
- * - **积压（突发）**：放进来后超过 [maxFrames] 就从最旧的块丢起，丢到不超过 [targetFrames]；
- * - **起播突发**：起播（含放空后重新起播）后 [startWindowMillis] 之内，每次取数时队列高于 [targetFrames] 就直接
- *   从最旧的丢起压回目标（丢到不低于目标为止），不等下面的持续时间：手机开播时常一口气补发一批；
- * - **积压（稳态削峰）**：每次取走一块后看队列，仍高于 [targetFrames] 且已经持续 [trimHoldMillis]，就从最旧的丢起，
- *   每次最多丢约 [trimStepFrames]（至少一块），两次之间至少隔 [trimSpacingMillis]，一点点压回目标，免得听起来
- *   断一大截。看取走之后的低点，正常的一进一出不会触发；
+ * - **硬上限**：放进来后超过 [maxFrames] 就从最旧的块丢起，丢到不超过 [targetFrames]——这是内存兜底，
+ *   正常情况不该走到（见下一条）；
+ * - **高于目标不丢块**：积压不再靠丢数据压回去，而是交给播放器快放追赶（见 [AudioPlayer] 的自适应
+ *   `AudioTrack.setPlaybackRate`）：缓冲越高于目标，放得越快一点，追平后自动回原速。丢块改成快放之后，
+ *   卡顿恢复时不再「跳过几秒内容」，听感从跳秒变成轻微加速。
  * - **欠载**：播放线程发现输出快放空了调 [onStarved]，回到攒数据的状态，重新攒够 [startFrames] 再放。
  *   手机暂停播放、网络卡顿都会走到这里。
  *
@@ -24,10 +23,6 @@ class AudioJitterQueue(
     val startFrames: Int,
     val targetFrames: Int,
     val maxFrames: Int,
-    val trimHoldMillis: Long = 2_000,
-    val trimSpacingMillis: Long = 200,
-    val trimStepFrames: Int = 1,
-    val startWindowMillis: Long = 0,
     private val clockNanos: () -> Long = System::nanoTime,
 ) {
     class Chunk(val data: ByteArray, val frames: Int)
@@ -40,44 +35,28 @@ class AudioJitterQueue(
     private var closed = false
     private var dropped = 0L
     private var starved = 0
-    private var trimmed = 0L
-    private var trims = 0
-    private var startTrimmed = 0L
-
-    /** 最近一次起播（开始往外放）的时刻；起播窗口过了置 null。 */
-    private var releasedAt: Long? = null
-
-    /** 取走之后仍高于目标是从什么时候开始的；不高于目标时为 null。 */
-    private var aboveSince: Long? = null
-    private var lastTrim: Long? = null
 
     init {
         require(startFrames > 0) { "起播门槛必须为正" }
         require(startFrames <= targetFrames && targetFrames <= maxFrames) { "要求 起播门槛 ≤ 目标 ≤ 上限" }
-        require(trimHoldMillis >= 0 && trimSpacingMillis >= 0 && startWindowMillis >= 0) { "削峰的时间不能为负" }
-        require(trimStepFrames > 0) { "每次削峰的帧数必须为正" }
     }
 
     /** 还没被取走的帧数。 */
     val bufferedFrames: Long get() = lock.withLock { buffered }
 
+    /** 稳态追赶目标：播放器快放把缓冲压到这里（高于目标的部分交给快放，不丢块）。 */
+    val target: Int get() = targetFrames
+
     /** 已经攒够、正在往外放（false 表示在攒数据）。 */
     val isReleasing: Boolean get() = lock.withLock { releasing }
 
-    /** 因为积压丢掉的帧数（累计）。 */
+    /** 因为超过硬上限丢掉的帧数（累计）。 */
     val droppedFrames: Long get() = lock.withLock { dropped }
 
     /** 放空、重新攒数据的次数（累计）。 */
     val starvations: Int get() = lock.withLock { starved }
 
-    /** 稳态削峰丢掉的帧数和块数（累计）。 */
-    val trimmedFrames: Long get() = lock.withLock { trimmed }
-    val trimmedChunks: Int get() = lock.withLock { trims }
-
-    /** 起播窗口里压回目标丢掉的帧数（累计）。 */
-    val startTrimmedFrames: Long get() = lock.withLock { startTrimmed }
-
-    /** 放进一块（调用方已经复制好，之后不要再改它）。返回这一次因积压丢掉的帧数。关闭后什么都不做。 */
+    /** 放进一块（调用方已经复制好，之后不要再改它）。返回这一次因超过硬上限丢掉的帧数。关闭后什么都不做。 */
     fun offer(data: ByteArray, frames: Int): Long {
         require(frames > 0) { "帧数必须为正" }
         lock.withLock {
@@ -102,7 +81,6 @@ class AudioJitterQueue(
         }
         if (!releasing && buffered >= startFrames) {
             releasing = true
-            releasedAt = clockNanos()
         }
         if (releasing) ready.signalAll()
         return droppedNow
@@ -117,10 +95,8 @@ class AudioJitterQueue(
             var waitNanos = TimeUnit.MILLISECONDS.toNanos(timeoutMillis.coerceAtLeast(0))
             while (!closed) {
                 if (releasing && chunks.isNotEmpty()) {
-                    trimStartBurst()
                     val chunk = chunks.removeFirst()
                     buffered -= chunk.frames
-                    trimIfStuckHigh()
                     return chunk
                 }
                 if (waitNanos <= 0) return null
@@ -136,48 +112,7 @@ class AudioJitterQueue(
             if (!releasing) return
             starved++
             releasing = buffered >= startFrames
-            aboveSince = null
         }
-    }
-
-    /** 起播窗口里：高于目标就从最旧的丢起，丢到不低于目标为止（至少留一块）。只在持锁时调用。 */
-    private fun trimStartBurst() {
-        val since = releasedAt ?: return
-        if (clockNanos() - since >= TimeUnit.MILLISECONDS.toNanos(startWindowMillis)) {
-            releasedAt = null
-            return
-        }
-        while (chunks.size > 1 && buffered - chunks.first.frames >= targetFrames) {
-            val oldest = chunks.removeFirst()
-            buffered -= oldest.frames
-            startTrimmed += oldest.frames
-        }
-    }
-
-    /** 取走一块之后：长期高于目标就从最旧的丢起，每次最多约 [trimStepFrames]（至少留一块）。只在持锁时调用。 */
-    private fun trimIfStuckHigh() {
-        if (buffered <= targetFrames) {
-            aboveSince = null
-            return
-        }
-        val now = clockNanos()
-        val since = aboveSince ?: now.also { aboveSince = it }
-        if (now - since < TimeUnit.MILLISECONDS.toNanos(trimHoldMillis)) return
-        val last = lastTrim
-        if (last != null && now - last < TimeUnit.MILLISECONDS.toNanos(trimSpacingMillis)) return
-        if (chunks.size <= 1) return
-        var droppedNow = 0L
-        // 至少丢一块；之后再丢会超过每次的上限就停。
-        while (chunks.size > 1 && buffered > targetFrames &&
-            (droppedNow == 0L || droppedNow + chunks.first.frames <= trimStepFrames)
-        ) {
-            val oldest = chunks.removeFirst()
-            buffered -= oldest.frames
-            trimmed += oldest.frames
-            trims++
-            droppedNow += oldest.frames
-        }
-        lastTrim = now
     }
 
     /** 关闭：丢掉全部数据，唤醒等待的播放线程。 */

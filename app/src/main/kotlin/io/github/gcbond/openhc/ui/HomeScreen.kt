@@ -94,7 +94,7 @@ internal fun HomeScreen(
                     .then(if (fill) Modifier else Modifier.verticalScroll(rememberScrollState()))
                     .padding(horizontal = side),
             ) {
-                HomeTopBar(onOpenSettings, Modifier.padding(top = if (compact) 10.dp else 18.dp))
+                HomeTopBar(onOpenSettings, Modifier.padding(top = HomeKeyAvoidanceTop + if (compact) 10.dp else 18.dp))
                 IdentityHomeNotice(identity, Modifier.padding(top = gap))
                 WifiRestoreCard(Modifier.padding(top = gap))
                 HomeBanners(wireless, wirelessActions, Modifier.padding(top = gap))
@@ -118,7 +118,7 @@ internal fun HomeScreen(
 @Composable
 private fun HomeTopBar(onOpenSettings: () -> Unit, modifier: Modifier = Modifier) {
     TopBar(
-        start = { TopBarButton(stringResource(R.string.action_settings), onOpenSettings, modifier = Modifier.padding(start = HomeKeyAvoidance), glyph = Glyphs.Gear) },
+        start = { TopBarButton(stringResource(R.string.action_settings), onOpenSettings, glyph = Glyphs.Gear) },
         end = {
             AppMark()
             PageTitle(stringResource(R.string.app_name))

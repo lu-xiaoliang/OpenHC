@@ -83,7 +83,7 @@ internal fun SettingsScreen(
                     .fillMaxSize()
                     .padding(horizontal = side),
             ) {
-                SettingsTopBar(onBack, showHint = rail, Modifier.padding(top = if (compact) 10.dp else 18.dp))
+                SettingsTopBar(onBack, showHint = rail, Modifier.padding(top = HomeKeyAvoidanceTop + if (compact) 10.dp else 18.dp))
                 if (rail) {
                     var selected by rememberSaveable { mutableStateOf(SettingsCategory.PICTURE) }
                     Row(
@@ -227,7 +227,7 @@ private fun NavItem(category: SettingsCategory, selected: Boolean, onClick: () -
 private fun SettingsTopBar(onBack: () -> Unit, showHint: Boolean, modifier: Modifier = Modifier) {
     TopBar(
         start = {
-            TopBarButton(stringResource(R.string.action_back), onBack, modifier = Modifier.padding(start = HomeKeyAvoidance), glyph = Glyphs.Back)
+            TopBarButton(stringResource(R.string.action_back), onBack, glyph = Glyphs.Back)
             Spacer(Modifier.width(16.dp))
             PageTitle(stringResource(R.string.settings_title))
         },

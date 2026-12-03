@@ -3,11 +3,10 @@ package io.github.gcbond.openhc.platform.media
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
-import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
-/** 降延迟的纯逻辑：缓冲参数与声音延后的帧数换算、队列的稳态削峰、延迟拆分的推算。 */
+/** 降延迟的纯逻辑：缓冲参数与声音延后的帧数换算、队列在高水位不丢块、快放追赶的倍率、延迟拆分的推算。 */
 class AudioLatencyTuningTest {
 
     // ---------------- 参数换算 ----------------
@@ -16,14 +15,13 @@ class AudioLatencyTuningTest {
     fun defaultTuningIsTheLowestBuffering() {
         val tuning = AudioTuning()
         assertEquals(3840, tuning.startFrames(48_000), "起播 80ms")
-        assertEquals(4800, tuning.targetFrames(48_000), "削峰目标 100ms")
+        assertEquals(4800, tuning.targetFrames(48_000), "追赶目标 100ms")
         assertEquals(14_400, tuning.maxFrames(48_000), "上限 300ms")
         // 音轨约 40ms：48kHz 双声道 16 位是 1920 帧 × 4 字节；系统最小值更大时用系统的。
         assertEquals(7680, tuning.trackBytes(48_000, 4, minimumBytes = 3528))
         assertEquals(15_360, tuning.trackBytes(48_000, 4, minimumBytes = 15_360))
         assertTrue(tuning.lowLatency)
-        assertEquals(960, tuning.trimStepFrames(48_000), "每次削峰约 20ms")
-        assertEquals(1_000, tuning.startWindowMillis)
+        assertEquals(100, tuning.catchUpToleranceMillis)
     }
 
     @Test
@@ -43,15 +41,34 @@ class AudioLatencyTuningTest {
     @Test
     fun wirelessCushionStacksOnTheUserDelay() {
         val user = AudioTuning(extraDelayMillis = 100, mediaStream = AudioStreamChoice.AUTO)
-        val tuning = user.withCushion(300)
-        assertEquals(AudioTuning.framesFor(48_000, 80 + 100 + 300), tuning.startFrames(48_000))
-        assertEquals(AudioTuning.framesFor(48_000, 100 + 100 + 300), tuning.targetFrames(48_000))
-        assertEquals(AudioTuning.framesFor(48_000, 300 + 100 + 300), tuning.maxFrames(48_000))
+        val tuning = user.withCushion(500)
+        assertEquals(AudioTuning.framesFor(48_000, 80 + 100 + 500), tuning.startFrames(48_000))
+        assertEquals(AudioTuning.framesFor(48_000, 100 + 100 + 500), tuning.targetFrames(48_000))
+        assertEquals(AudioTuning.framesFor(48_000, 300 + 100 + 500), tuning.maxFrames(48_000))
         assertEquals(user.trackBytes(48_000, 4, 0), tuning.trackBytes(48_000, 4, 0), "音轨缓冲不跟着垫")
         assertEquals(user.lowLatency, tuning.lowLatency)
-        assertTrue("无线垫底 +300ms" in tuning.toString() && "声音延后 +100ms" in tuning.toString(), tuning.toString())
+        assertTrue("无线垫底 +500ms" in tuning.toString() && "声音延后 +100ms" in tuning.toString(), tuning.toString())
         assertTrue("无线垫底" !in user.toString())
         assertFailsWith<IllegalArgumentException> { user.withCushion(-1) }
+    }
+
+    // ---------------- 快放追赶的倍率 ----------------
+
+    @Test
+    fun catchUpRateStaysAtOneUntilTheToleranceIsExceeded() {
+        val tuning = AudioTuning(catchUpToleranceMillis = 100)
+        assertEquals(1.0, tuning.catchUpRate(48_000, 0))
+        assertEquals(1.0, tuning.catchUpRate(48_000, 4_800), "100ms 以内是正常波动，不加速")
+        assertEquals(1.0, tuning.catchUpRate(48_000, -100), "负数按 0")
+    }
+
+    @Test
+    fun catchUpRateGrowsWithTheExcessAndIsCapped() {
+        val tuning = AudioTuning(catchUpToleranceMillis = 100)
+        assertEquals(1.05, tuning.catchUpRate(48_000, 9_600), "高出 200ms → +5%")
+        assertEquals(1.10, tuning.catchUpRate(48_000, 14_400), "高出 300ms → +10%")
+        assertEquals(1.20, tuning.catchUpRate(48_000, 28_800), "高出 600ms 顶到上限")
+        assertEquals(AudioTuning.MAX_CATCH_UP, tuning.catchUpRate(48_000, 480_000), "再高也不超上限")
     }
 
     @Test
@@ -60,154 +77,63 @@ class AudioLatencyTuningTest {
         assertFailsWith<IllegalArgumentException> { AudioTuning(startMillis = 120, targetMillis = 100) }
         assertFailsWith<IllegalArgumentException> { AudioTuning(extraDelayMillis = -50) }
         assertFailsWith<IllegalArgumentException> { AudioTuning(extraDelayMillis = 2_000) }
+        assertFailsWith<IllegalArgumentException> { AudioTuning(catchUpToleranceMillis = -1) }
     }
 
-    // ---------------- 稳态削峰 ----------------
+    // ---------------- 队列在高水位不丢块 ----------------
 
     private class FakeClock {
         var millis = 0L
         fun nanos() = millis * 1_000_000
     }
 
-    private fun queue(clock: FakeClock, target: Int = 300, start: Int = 100, step: Int = 1, startWindow: Long = 0) = AudioJitterQueue(
+    private fun queue(clock: FakeClock, target: Int = 300, start: Int = 100, max: Int = 10_000) = AudioJitterQueue(
         startFrames = start,
         targetFrames = target,
-        maxFrames = 10_000,
-        trimHoldMillis = 2_000,
-        trimSpacingMillis = 200,
-        trimStepFrames = step,
-        startWindowMillis = startWindow,
+        maxFrames = max,
         clockNanos = clock::nanos,
     )
 
-    /** 每 [stepMillis] 一进一出（各 100 帧）；返回每次削峰发生的时刻。 */
-    private fun steady(queue: AudioJitterQueue, clock: FakeClock, untilMillis: Long, stepMillis: Long = 20): List<Long> {
-        val trimTimes = ArrayList<Long>()
-        while (clock.millis < untilMillis) {
-            val before = queue.trimmedChunks
-            queue.offer(ByteArray(4), 100)
-            assertNotNull(queue.take(0))
-            if (queue.trimmedChunks > before) trimTimes += clock.millis
-            clock.millis += stepMillis
-        }
-        return trimTimes
-    }
-
+    /** 高于目标稳住不动（一进一出）时，既不丢块也不重新攒数据。 */
     @Test
-    fun backlogThatStaysAboveTargetIsTrimmedOneChunkAtATime() {
+    fun backlogAboveTargetIsKeptAndPlayedOutByCatchUp() {
         val clock = FakeClock()
         val queue = queue(clock)
         repeat(6) { queue.offer(ByteArray(4), 100) }
-        // 一进一出时取走后的低点是 600 帧，高于目标 300。
-        val trims = steady(queue, clock, untilMillis = 5_000)
-        assertEquals(listOf(2_000L, 2_200L, 2_400L), trims, "持续 2 秒才开始，两次之间隔 200ms，每次一块，压到目标就停")
-        assertEquals(300, queue.trimmedFrames)
-        assertEquals(300, queue.bufferedFrames, "低点回到目标")
-        assertEquals(0, queue.droppedFrames, "削峰不算突发超限")
-    }
-
-    /** 小块（PCM 一包约 5ms）时每次削峰丢约一个步长：至少一块，再丢会超过步长就停。 */
-    @Test
-    fun eachTrimDropsAboutOneStepOfSmallChunks() {
-        val clock = FakeClock()
-        val queue = queue(clock, start = 50, step = 200)
-        repeat(20) { queue.offer(ByteArray(4), 50) }
-        val dropped = ArrayList<Long>()
-        val times = ArrayList<Long>()
-        while (clock.millis < 5_000) {
-            val before = queue.trimmedFrames
-            queue.offer(ByteArray(4), 50)
-            assertNotNull(queue.take(0))
-            if (queue.trimmedFrames > before) {
-                dropped += queue.trimmedFrames - before
-                times += clock.millis
-            }
+        repeat(200) {
+            queue.offer(ByteArray(4), 100)
+            val chunk = queue.take(0)
+            kotlin.test.assertNotNull(chunk)
             clock.millis += 20
         }
-        assertEquals(listOf(2_000L, 2_200L, 2_400L, 2_600L), times)
-        assertEquals(listOf(200L, 200L, 200L, 100L), dropped, "最后一次只丢到目标")
+        assertEquals(600, queue.bufferedFrames, "一进一出，低点 600 帧高于目标 300：不丢、不削")
+        assertEquals(0, queue.droppedFrames)
+        assertTrue(queue.isReleasing)
+    }
+
+    /** 硬上限还是兜内存的：超过上限从最旧的丢到目标。 */
+    @Test
+    fun oversizeBurstStillDropsTheOldestDownToTarget() {
+        val clock = FakeClock()
+        val queue = queue(clock, max = 1_000)
+        repeat(30) { queue.offer(ByteArray(4), 100) }
+        // 每 8 包触发一次丢到目标（1000 上限 → 300 目标），最后剩 3 包没再超限：600 帧。
+        assertEquals(600, queue.bufferedFrames)
+        assertEquals(2_400, queue.droppedFrames, "3000 − 600")
+    }
+
+    @Test
+    fun starvationOnlyPausesAndKeepsTheBacklog() {
+        val clock = FakeClock()
+        val queue = queue(clock)
+        repeat(6) { queue.offer(ByteArray(4), 100) }
+        repeat(3) { kotlin.test.assertNotNull(queue.take(0)) }
         assertEquals(300, queue.bufferedFrames)
-    }
-
-    /** 起播窗口里：取数时高于目标就直接压回目标（不低于目标），不等 2 秒；窗口过后不再这样做。 */
-    @Test
-    fun startBurstIsPulledBackToTargetWithinTheStartWindow() {
-        val clock = FakeClock()
-        val queue = queue(clock, startWindow = 1_000)
-        repeat(10) { queue.offer(ByteArray(4), 100) }
-        assertNotNull(queue.take(0))
-        assertEquals(700, queue.startTrimmedFrames, "1000 帧压到 300，再取走一块")
-        assertEquals(200, queue.bufferedFrames)
-        clock.millis = 500
-        repeat(5) { queue.offer(ByteArray(4), 100) }
-        assertNotNull(queue.take(0))
-        assertEquals(1_100, queue.startTrimmedFrames, "窗口里晚到的一批也压回去")
-        clock.millis = 1_500
-        repeat(5) { queue.offer(ByteArray(4), 100) }
-        assertNotNull(queue.take(0))
-        assertEquals(1_100, queue.startTrimmedFrames, "窗口过了交给稳态削峰")
-        assertEquals(0, queue.trimmedFrames)
-    }
-
-    @Test
-    fun restartAfterStarvationOpensANewStartWindow() {
-        val clock = FakeClock()
-        val queue = queue(clock, start = 200, startWindow = 1_000)
-        repeat(2) { queue.offer(ByteArray(4), 100) }
-        repeat(2) { assertNotNull(queue.take(0)) }
         queue.onStarved()
-        clock.millis = 10_000
-        repeat(8) { queue.offer(ByteArray(4), 100) }
-        assertNotNull(queue.take(0))
-        assertEquals(500, queue.startTrimmedFrames, "重新起播时 800 帧压回 300")
-    }
-
-    @Test
-    fun levelAtOrBelowTargetIsNeverTrimmed() {
-        val clock = FakeClock()
-        val queue = queue(clock)
-        repeat(3) { queue.offer(ByteArray(4), 100) }
-        assertTrue(steady(queue, clock, untilMillis = 10_000).isEmpty())
-        assertEquals(0, queue.trimmedChunks)
-    }
-
-    @Test
-    fun dippingToTargetRestartsTheHoldTime() {
-        val clock = FakeClock()
-        val queue = queue(clock)
-        repeat(6) { queue.offer(ByteArray(4), 100) }
-        steady(queue, clock, untilMillis = 1_500)
-        // 只取不放：低点落到目标（300）以内，计时重来。
-        repeat(3) { assertNotNull(queue.take(0)) }
-        clock.millis += 20
-        repeat(3) { queue.offer(ByteArray(4), 100) }
-        val trims = steady(queue, clock, untilMillis = 5_000)
-        assertEquals(1_520L + 2_000L, trims.first(), "从重新高于目标那一刻起再等 2 秒")
-    }
-
-    @Test
-    fun starvationRestartsTheHoldTime() {
-        val clock = FakeClock()
-        val queue = queue(clock)
-        repeat(6) { queue.offer(ByteArray(4), 100) }
-        steady(queue, clock, untilMillis = 1_900)
-        queue.onStarved()
-        val trims = steady(queue, clock, untilMillis = 5_000)
-        assertEquals(1_900L + 2_000L, trims.first(), "放空之后计时重来")
-    }
-
-    @Test
-    fun theLastChunkIsNeverTrimmed() {
-        val clock = FakeClock()
-        val queue = queue(clock, target = 100, start = 100)
-        queue.offer(ByteArray(4), 100)
-        queue.offer(ByteArray(4), 500)
-        assertNotNull(queue.take(0))
-        clock.millis = 3_000
-        queue.offer(ByteArray(4), 500)
-        assertNotNull(queue.take(0))
-        assertEquals(500, queue.bufferedFrames, "取走后只剩一块：高于目标也不削")
-        assertEquals(0, queue.trimmedChunks)
+        assertTrue(queue.isReleasing, "还有存货：不重新攒数据")
+        assertEquals(300, queue.bufferedFrames)
+        queue.close()
+        assertNull(queue.take(0))
     }
 
     // ---------------- 延迟拆分 ----------------

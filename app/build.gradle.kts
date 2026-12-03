@@ -68,9 +68,15 @@ android {
 
     buildTypes {
         release {
-            // 代码压缩等协议层稳定后再开；开之前要先补齐保留规则。
+            // 代码压缩等协议层稳定后再开；开之前要先补齐保留规则
+            // （DeviceInfo/HotspotInfoWatcher/RfcommChannel 都靠反射摸隐藏 API，没有 keep 规则会被 R8 拆掉）。
             isMinifyEnabled = false
-            signingConfig = signingConfigs.findByName("release")
+            // 没配正式签名时退回调试密钥：这样正式包也能直接装到车机上验证。
+            // 调试包慢的根因是 debuggable=true（ART 不做 AOT/JIT 优化、挂着 JDWP 调试端口），
+            // 跟功能多少无关；换 release 构建类型才是解药，签名用哪个不影响性能。
+            signingConfig = signingConfigs.findByName("release") ?: signingConfigs.getByName("debug")
+            // 显式钉死：正式包不带调试标记，别让默认值把性能吃掉。
+            isDebuggable = false
         }
     }
 

@@ -198,7 +198,6 @@ internal class AudioOutput(
                 Log.i(
                     TAG,
                     "[$attemptId] ${stream.label()}已送进播放器 ${stream.packets} 包（静音 $muted）；${target.latency ?: "延迟还没测到"}；" +
-                        "起播压回丢 ${target.startTrimmedMillis}ms，削峰丢 ${target.trimmedMillis}ms（${target.trimmedChunks} 块），" +
                         "突发超限丢 ${target.droppedMillis}ms，放空 ${target.starvations} 次$underruns",
                 )
             }
@@ -358,7 +357,7 @@ internal class AudioOutput(
         const val STATS_EVERY = 500L
 
         /** 无线时音乐和导航多攒的毫秒数：车机扫描 WiFi 时投屏信道一次停 0.1～0.3 秒，留点余量。 */
-        const val WIRELESS_CUSHION_MILLIS = 300
+        const val WIRELESS_CUSHION_MILLIS = 500
 
         /** 控制连接上的声音这么久之内收到过，就算还在放。 */
         private const val CONTROL_AUDIO_ACTIVE_MS = 1_500L

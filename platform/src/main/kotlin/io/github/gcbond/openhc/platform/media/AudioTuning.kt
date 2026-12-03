@@ -3,33 +3,28 @@ package io.github.gcbond.openhc.platform.media
 /**
  * 播放缓冲的参数（纯逻辑，可在电脑上测）：毫秒数，以及按采样率换算出的帧数。
  *
- * 默认按有线投屏取低值：攒约 80ms 起播，AudioTrack 自己的缓冲约 40ms（不小于系统最小值），队列长期高于 100ms 就削峰。
- * （起播 60ms、削峰 80ms 在真机上会偶尔放空，所以各加了 20ms。）
- * 「声音延后」[extraDelayMillis] 加在起播门槛、削峰目标和硬上限上：在最低配置之上多攒这么多，声音整体往后挪。
+ * 默认按有线投屏取低值：攒约 80ms 起播，AudioTrack 自己的缓冲约 40ms（不小于系统最小值）。
+ * （起播 60ms 在真机上会偶尔放空，所以加了 20ms。）
+ * 「声音延后」[extraDelayMillis] 加在起播门槛、追赶目标和硬上限上：在最低配置之上多攒这么多，声音整体往后挪。
  * 无线垫底 [cushionMillis] 同样加在这三处，见 [withCushion]。
+ * 缓冲高出追赶目标不再丢数据，而是由 [AudioPlayer] 按超出量适当加快播放（[catchUpRate]）追回来。
  * 另外带着媒体、导航两路各放到哪个声道（[AudioStreamChoice]，默认自动），建音轨时用（[streamFor]）。
  */
 class AudioTuning(
     /** 攒够这么多才开始放（欠载后重新起播也用它）。 */
     val startMillis: Int = 80,
-    /** 稳态削峰的目标：每次取走一块后队列仍高于它、持续 [trimHoldMillis]，就逐块丢最旧的压回来。 */
+    /** 稳态追赶目标：队列稳定压到这里附近就恢复正常播放速度，高于它就按 [catchUpRate] 快放追赶。 */
     val targetMillis: Int = 100,
-    /** 硬上限：一下子积压超过它（例如网络卡住后一口气补发）就立刻丢到 [targetMillis]。 */
+    /** 硬上限：一下子积压超过它（例如网络卡住后一口气补发）就从最旧的丢起，兜住内存（正常不该走到）。 */
     val maxMillis: Int = 300,
-    /** 队列高于目标要持续这么久才开始削峰。 */
-    val trimHoldMillis: Int = 2_000,
-    /** 两次削峰至少隔这么久，免得听起来断一大截。 */
-    val trimSpacingMillis: Int = 200,
-    /** 每次削峰最多丢约这么多（至少一块：AAC 一块约 21ms，PCM 实测一包约 5ms）。 */
-    val trimStepMillis: Int = 20,
-    /** 起播（含放空后重新起播）后这么久之内，队列高于削峰目标就直接压回目标：手机开播时常一口气补发一批。 */
-    val startWindowMillis: Int = 1_000,
     /** AudioTrack 自己的缓冲，实际不小于系统给的最小值。 */
     val trackMillis: Int = 40,
-    /** 声音延后：起播门槛、削峰目标和硬上限都加这么多。 */
+    /** 声音延后：起播门槛、追赶目标和硬上限都加这么多。 */
     val extraDelayMillis: Int = 0,
     /** 无线垫底：和声音延后一样加在三处，由连接方式决定，不归设置管（[withCushion]）。 */
     val cushionMillis: Int = 0,
+    /** 高出追赶目标这么多毫秒以内算正常波动，不加速。 */
+    val catchUpToleranceMillis: Int = 100,
     /** 安卓 8.0 起向系统要低延迟的输出路径（更低版本没有这个选项，照常建）。 */
     val lowLatency: Boolean = true,
     /** 媒体那一路放到哪个声道（[AudioStreamChoice]）。 */
@@ -38,12 +33,11 @@ class AudioTuning(
     val navigationStream: Int = AudioStreamChoice.AUTO,
 ) {
     init {
-        require(startMillis > 0 && startMillis <= targetMillis && targetMillis <= maxMillis) { "要求 0 < 起播 ≤ 削峰目标 ≤ 上限" }
-        require(trimHoldMillis >= 0 && trimSpacingMillis >= 0 && startWindowMillis >= 0) { "削峰的时间不能为负" }
-        require(trimStepMillis > 0) { "每次削峰的时长必须为正" }
+        require(startMillis > 0 && startMillis <= targetMillis && targetMillis <= maxMillis) { "要求 0 < 起播 ≤ 追赶目标 ≤ 上限" }
         require(trackMillis > 0) { "音轨缓冲必须为正" }
         require(extraDelayMillis in 0..MAX_EXTRA_DELAY_MILLIS) { "声音延后超出范围: $extraDelayMillis" }
         require(cushionMillis in 0..MAX_EXTRA_DELAY_MILLIS) { "无线垫底超出范围: $cushionMillis" }
+        require(catchUpToleranceMillis >= 0) { "追赶容差不能为负" }
         require(AudioStreamChoice.normalize(mediaStream) == mediaStream) { "音乐声道超出范围: $mediaStream" }
         require(AudioStreamChoice.normalize(navigationStream) == navigationStream) { "导航声道超出范围: $navigationStream" }
     }
@@ -68,24 +62,37 @@ class AudioTuning(
      * 系统应用要定位时触发）；声音走 TCP，数据不丢、只是晚到后一口气补来，多攒这么多就能扛过去不放空。
      */
     fun withCushion(millis: Int): AudioTuning = AudioTuning(
-        startMillis, targetMillis, maxMillis, trimHoldMillis, trimSpacingMillis, trimStepMillis, startWindowMillis,
-        trackMillis, extraDelayMillis, millis, lowLatency, mediaStream, navigationStream,
+        startMillis, targetMillis, maxMillis,
+        trackMillis, extraDelayMillis, millis, catchUpToleranceMillis, lowLatency, mediaStream, navigationStream,
     )
 
-    fun trimStepFrames(sampleRate: Int): Int = framesFor(sampleRate, trimStepMillis)
+    /**
+     * 队列比追赶目标高出 [excessFrames] 帧时建议的播放倍率（≥1.0）：
+     * 超出 [catchUpToleranceMillis] 以内的算正常波动不加速；之后每多 100ms 快 5%，上限 [MAX_CATCH_UP]。
+     * 逻辑是纯函数，单测可验。
+     */
+    fun catchUpRate(sampleRate: Int, excessFrames: Long): Double {
+        val excessMillis = AudioTuning.millisFor(sampleRate, excessFrames.coerceAtLeast(0))
+        val above = excessMillis - catchUpToleranceMillis
+        if (above <= 0) return 1.0
+        return minOf(MAX_CATCH_UP, 1.0 + above / 100.0 * 0.05)
+    }
 
     /** 向系统申请的 AudioTrack 缓冲字节数：约 [trackMillis]，不小于系统最小值 [minimumBytes]。 */
     fun trackBytes(sampleRate: Int, frameBytes: Int, minimumBytes: Int): Int =
         maxOf(minimumBytes, framesFor(sampleRate, trackMillis) * frameBytes)
 
-    override fun toString() = "起播 ${startMillis + added}ms、削峰目标 ${targetMillis + added}ms、" +
+    override fun toString() = "起播 ${startMillis + added}ms、追赶目标 ${targetMillis + added}ms、" +
         "上限 ${maxMillis + added}ms、音轨约 ${trackMillis}ms、声音延后 +${extraDelayMillis}ms、" +
         (if (cushionMillis > 0) "无线垫底 +${cushionMillis}ms、" else "") +
-        "低延迟输出${if (lowLatency) "开" else "关"}、音乐声道 ${AudioStreamChoice.label(mediaStream)}、" +
-        "导航声道 ${AudioStreamChoice.label(navigationStream)}"
+        "追赶容差 ${catchUpToleranceMillis}ms、低延迟输出${if (lowLatency) "开" else "关"}、" +
+        "音乐声道 ${AudioStreamChoice.label(mediaStream)}、导航声道 ${AudioStreamChoice.label(navigationStream)}"
 
     companion object {
         const val MAX_EXTRA_DELAY_MILLIS = 1_000
+
+        /** 快放追赶的上限倍率：再快就能听出"变速"了。 */
+        const val MAX_CATCH_UP = 1.20
 
         /** 毫秒换算成帧（向下取整，至少 1 帧）。 */
         fun framesFor(sampleRate: Int, millis: Int): Int = maxOf(1, (sampleRate.toLong() * millis / 1000).toInt())

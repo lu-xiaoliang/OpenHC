@@ -15,8 +15,9 @@ import java.nio.ByteBuffer
  *
  * - **线程**：[queuePcm] / [queueAac] 可以在任意线程调用（通常是协议线程），只复制数据、入队，不阻塞；
  *   解码和阻塞的 AudioTrack.write 都在本类自己的线程上做，[Listener] 也在那个线程上回调。
- * - **缓冲**（参数见 [AudioTuning]）：先攒够起播门槛再开始放；队列长期高于削峰目标就逐块丢最旧的，突发积压超过上限
- *   一次丢回目标；输出快放空（欠载，包括手机暂停播放）时暂停，重新攒够再放。策略在 [AudioJitterQueue]。
+ * - **缓冲**（参数见 [AudioTuning]）：先攒够起播门槛再开始放；队列高出追赶目标不丢数据，改按超出量快放追赶
+ *   （上限 1.20 倍，见 [AudioTuning.catchUpRate]）；突发积压超过硬上限才从最旧的丢起兜内存；输出快放空
+ *   （欠载，包括手机暂停播放）时暂停，重新攒够再放。策略在 [AudioJitterQueue]。
  * - **输出**：按 [usage] 设音轨的用途（媒体、导航、提示与语音、通话，见 [AudioUsage.attributes]），音量跟系统对应的那一档走；
  *   设置里给媒体、导航指定了声道号的按号建（[AudioTuning.streamFor]，建音轨见 [PcmTrack]）；
  *   安卓 8.0 起按 [AudioTuning.lowLatency] 向系统要低延迟的输出路径。本类不申请音频焦点（见 [AudioFocusController]），
@@ -97,9 +98,14 @@ class AudioPlayer(
             override fun toString() = "重新开始出声（起播缓冲 ${bufferedMillis}ms）"
         }
 
-        /** 积压超限丢了数据；[totalFrames] 是累计丢掉的帧数。 */
+        /** 积压超过硬上限从最旧的丢起（内存兜底，正常不走到）；[totalFrames] 是累计丢掉的帧数。 */
         class Dropped(val totalFrames: Long, val totalMillis: Long) : Event() {
             override fun toString() = "积压超限丢掉旧数据（累计 $totalFrames 帧，约 ${totalMillis}ms）"
+        }
+
+        /** 缓冲高出追赶目标，加快播放追回：[excessMillis] 是超出目标的毫秒数，[rate] 是当前倍率。 */
+        class CatchUp(val excessMillis: Long, val rate: Double) : Event() {
+            override fun toString() = "缓冲高出目标 ${excessMillis}ms，快放 ${"%.2f".format(rate)}x 追赶"
         }
 
         /** 解码器报告的输出格式。 */
@@ -121,10 +127,6 @@ class AudioPlayer(
         startFrames = tuning.startFrames(format.sampleRate),
         targetFrames = tuning.targetFrames(format.sampleRate),
         maxFrames = tuning.maxFrames(format.sampleRate),
-        trimHoldMillis = tuning.trimHoldMillis.toLong(),
-        trimSpacingMillis = tuning.trimSpacingMillis.toLong(),
-        trimStepFrames = tuning.trimStepFrames(format.sampleRate),
-        startWindowMillis = tuning.startWindowMillis.toLong(),
     )
 
     @Volatile
@@ -155,6 +157,9 @@ class AudioPlayer(
     private val timestamp = AudioTimestamp()
     private var latencyAt = 0L
 
+    /** 当前快放倍率（1.0 = 正常速度）。缓冲高出追赶目标时 >1.0，追平后回 1.0。 */
+    private var catchUp = 1.0
+
     /** 送进解码器、解出来的帧数：差值就是还在解码器里的。 */
     private var decoderInFrames = 0L
     private var decoderOutFrames = 0L
@@ -180,12 +185,8 @@ class AudioPlayer(
     /** 累计放空次数。 */
     val starvations: Int get() = queue.starvations
 
-    /** 稳态削峰丢掉的块数和毫秒数（累计）。 */
-    val trimmedChunks: Int get() = queue.trimmedChunks
-    val trimmedMillis: Long get() = queue.trimmedFrames * 1000 / format.sampleRate
-
-    /** 起播窗口里压回目标丢掉的毫秒数（累计）。 */
-    val startTrimmedMillis: Long get() = queue.startTrimmedFrames * 1000 / format.sampleRate
+    /** 当前快放倍率（1.0 = 正常速度）。 */
+    val catchUpRate: Double get() = catchUp
 
     /** 突发积压超过上限时丢掉的毫秒数（累计）。 */
     val droppedMillis: Long get() = queue.droppedFrames * 1000 / format.sampleRate
@@ -259,6 +260,7 @@ class AudioPlayer(
                         Encoding.AAC -> decode(chunk.data)
                     }
                 }
+                applyCatchUp()
                 // 这一块处理完再算：它已经在解码器或音轨里，不会漏算。
                 refreshLatency()
             }
@@ -394,6 +396,30 @@ class AudioPlayer(
         playing = false
         queue.onStarved()
         emit(Event.Starved(queue.starvations))
+    }
+
+    /**
+     * 队列高出追赶目标就不丢数据，改快放追赶：每轮按超出量算倍率（[AudioTuning.catchUpRate]，上限 1.20），
+     * 变了才设到音轨上；追平后回原速。缓冲多少毫秒按音轨采样率算。
+     */
+    private fun applyCatchUp() {
+        val t = track ?: return
+        if (!playing) return
+        val frames = queuedFramesAtTrackRate()
+        val target = queue.target.toLong()
+        val wanted = if (frames > target) tuning.catchUpRate(trackRate, frames - target) else 1.0
+        val rate = (trackRate * wanted).toInt().coerceIn(trackRate / 2, trackRate * 2)
+        val changed = wanted != catchUp
+        catchUp = wanted
+        if (!changed) return
+        try {
+            t.playbackRate = rate
+        } catch (e: IllegalStateException) {
+            // 音轨刚好在释放：下一块数据时再设。
+        }
+        if (wanted > 1.0) {
+            emit(Event.CatchUp(AudioTuning.millisFor(trackRate, frames - target), wanted))
+        }
     }
 
     private fun reportDrops() {

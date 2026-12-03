@@ -12,8 +12,9 @@ import androidx.core.view.WindowInsetsControllerCompat
  * 投屏时的窗口栏处理，三种形态：
  * - 全屏（默认）：状态栏和底部导航栏都藏起来，内容铺到整块屏幕；
  * - 非全屏：只藏状态栏、保留底部导航栏，内容不画到导航栏下面（画面让出它的位置）；
- * - 保留底部状态栏（高德模式，[keepBottomBar]）：内容一样铺满整屏，但底部导航栏（车机空调 / 状态栏）浮在
- *   画面之上、常驻不藏——像车机自带的高德导航那样。状态栏仍然藏起。
+ * - 保留底部状态栏（高德模式，[keepBottomBar]）：内容铺满整屏，但系统栏全部常驻浮在画面之上——
+ *   实测车机高德就是这个形态（顶部状态条 22:34 和底部空调栏都在），它没有进沉浸模式。
+ *   这台车机的 ROM 藏状态栏会连坐整条系统 UI（含空调栏），所以高德模式下一个栏都不能藏。
  *
  * 车机上只藏状态栏是不够的：导航栏还占着屏幕底部，画面就少一块（实测）。从屏幕边缘划一下栏会临时出现，
  * 过一会儿自己收回。安卓 11 起用 WindowInsetsController，更早的系统由 androidx 换成 systemUiVisibility 的
@@ -30,10 +31,12 @@ internal object SystemBars {
         if (keepBottomBar) {
             WindowCompat.setDecorFitsSystemWindows(window, false)
             applyCutoutShortEdges(window)
+            // 什么都不藏（高德的实测形态：连顶部状态条都留着，空调栏自然浮在画面上）。
+            // 这台车机的 ROM 在我们藏状态栏时会连坐整条系统 UI（含空调栏），所以这里一个 hide 都不发，
+            // 显式把两类栏都 show 回来，兜住之前留下的沉浸状态。
             WindowCompat.getInsetsController(window, view).apply {
-                // 不设 BY_SWIPE 沉浸：底栏要常驻，不能被划一下又收回。
-                hide(WindowInsetsCompat.Type.statusBars())
-                show(WindowInsetsCompat.Type.navigationBars())
+                systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+                show(WindowInsetsCompat.Type.statusBars() or WindowInsetsCompat.Type.navigationBars())
             }
             return
         }
