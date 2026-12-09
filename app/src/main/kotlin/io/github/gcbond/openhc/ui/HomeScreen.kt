@@ -128,7 +128,7 @@ internal fun HomeScreen(
                     .then(if (fill) Modifier else Modifier.verticalScroll(rememberScrollState()))
                     .padding(horizontal = side),
             ) {
-                HomeTopBar(onOpenSettings, Modifier.padding(top = if (compact) 10.dp else 18.dp))
+                HomeTopBar(onOpenSettings, Modifier.padding(top = HomeKeyAvoidanceTop + if (compact) 10.dp else 18.dp))
                 IdentityHomeNotice(identity, Modifier.padding(top = gap))
                 WifiRestoreCard(Modifier.padding(top = gap))
                 HomeBanners(wiredState, wireless, wiredOnly, wirelessActions, Modifier.padding(top = gap))

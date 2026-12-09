@@ -128,7 +128,8 @@ android {
         release {
             // 代码压缩等协议层稳定后再开；开之前要先补齐保留规则。
             isMinifyEnabled = false
-            signingConfig = signingConfigs.findByName("release")
+            // 未配置正式签名时退回 debug 密钥，产出的 release 包可直接装车机验证。
+            signingConfig = signingConfigs.findByName("release") ?: signingConfigs.getByName("debug")
         }
     }
 

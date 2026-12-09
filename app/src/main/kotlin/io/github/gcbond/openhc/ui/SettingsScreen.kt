@@ -87,7 +87,7 @@ internal fun SettingsScreen(
                     .fillMaxSize()
                     .padding(horizontal = side),
             ) {
-                SettingsTopBar(onBack, showHint = rail, Modifier.padding(top = if (compact) 10.dp else 18.dp))
+                SettingsTopBar(onBack, showHint = rail, Modifier.padding(top = HomeKeyAvoidanceTop + if (compact) 10.dp else 18.dp))
                 if (rail) {
                     var selected by rememberSaveable { mutableStateOf(SettingsCategory.PICTURE) }
                     Row(
