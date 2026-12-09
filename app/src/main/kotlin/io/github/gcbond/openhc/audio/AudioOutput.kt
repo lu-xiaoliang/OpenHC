@@ -56,33 +56,6 @@ internal class AudioOutput(
     private val prefs = AudioPreferences(app)
     private val tuning: AudioTuning = prefs.playbackTuning()
 
-    /**
-     * 播视频时的音乐参数：**中等厚度**，兼顾音画同步和不断音。
-     *
-     * 不能直接用默认那套：默认起播 80ms、音轨 40ms，是给「纯听音乐、延迟越低越好」准备的。
-     * 无线链路抖动比这大，缓冲薄到 80ms 会频繁欠载、重新起播，听起来声音抢在画面前面，
-     * 而且欠载重建会占着低延迟输出路径，和视频解码抢 CPU，画面跟着卡。
-     *
-     * 也不能用纯音乐的厚缓冲（无线还要再多垫 [WIRELESS_CUSHION_MILLIS]）：总延迟接近一秒，
-     * 就是音画不同步。这里取中间值，并且**不申请低延迟输出**，让系统用普通缓冲，抗抖动更稳。
-     *
-     * 数值沿用 android4 分支实测调出来的一套（那边在安卓 5.1 车机上验证过）。
-     */
-    private val videoTuning: AudioTuning = prefs.playbackTuning().let {
-        AudioTuning(
-            startMillis = 250,
-            targetMillis = 350,
-            maxMillis = 800,
-            trackMillis = 150,
-            startWindowMillis = 0,
-            trimHoldMillis = 600_000,
-            extraDelayMillis = it.extraDelayMillis,
-            lowLatency = false,
-            mediaStream = it.mediaStream,
-            navigationStream = it.navigationStream,
-        )
-    }
-
     /** 抓包到第一次有音频回调时才建（没声明扬声器、手机没要声音的连接不用开线程和文件）。 */
     private var capture: AudioCapture? = null
 
@@ -283,10 +256,27 @@ internal class AudioOutput(
      * 只影响**之后新建**的音乐播放器：已经在播的播放器换缓冲要重建音轨，会断一下声音，比不同步更难受。
      * 实际使用中投屏时视频流一直在，第一个音乐播放器建出来就是对的。
      */
+    /** 按当前动态性能档位生成「音画同步」与「纯听歌深缓冲」两套音乐参数（0.3.50 DeviceProfile 统一查表）。 */
+    private fun mediaTuningFor(activeVideo: Boolean): AudioTuning {
+        val base = prefs.playbackTuning()
+        val tier = io.github.gcbond.openhc.platform.device.ActiveDeviceTier.effectiveTier
+        val trimmed = io.github.gcbond.openhc.platform.device.ActiveDeviceTier.memoryPressureTrimmed
+        return AudioTuning.forTier(tier = tier, audioOnly = !activeVideo, memoryTrimmed = trimmed, base = base)
+    }
+
     fun onVideoActive(active: Boolean) {
         if (videoActive == active) return
         videoActive = active
-        Log.i(TAG, "[$attemptId] 视频${if (active) "开始出帧，音乐改用薄缓冲（保证音画同步）" else "停止出帧，音乐恢复厚缓冲"}")
+        val nextTuning = mediaTuningFor(active)
+        val updated = synchronized(lock) {
+            if (closed) return
+            streams.values.filter { it.usage == AudioUsage.MEDIA }.onEach { it.player.updateTuning(nextTuning) }.size
+        }
+        Log.i(
+            TAG,
+            "[$attemptId] 视频${if (active) "开始出帧，音乐改用薄缓冲（保证音画同步）" else "停止出帧，音乐恢复厚缓冲"}" +
+                "（已平滑更新 $updated 路活跃播放器，上限 ${nextTuning.maxMillis}ms）",
+        )
     }
 
     /** 连接结束：停掉播放、放掉焦点、写完抓包。只在调度线程上调用（执行器已经停了，不会再有回调）。 */
@@ -425,16 +415,16 @@ internal class AudioOutput(
         }
         val usage = usageOf(packet.route)
         val stream = Stream(laneKey.copy(route = packet.route), usage)
-        // 播视频时音乐用专门的中等厚度参数（[videoTuning]）：默认那套太薄会欠载抢拍，
-        // 纯音乐那套太厚又差一秒。纯听音乐时照旧，无线再多垫一点。
+        // 音乐按当前性能档位动态查表（[mediaTuningFor] → [AudioTuning.forTier]）：播视频时收窄保证音画同步，
+        // 纯听歌时放深缓冲保连续。导航等垫底路径照旧，无线再多垫一点加突发裕量。
         val videoThin = videoActive && usage == AudioUsage.MEDIA
         val cushioned = wireless && !videoThin && (usage == AudioUsage.MEDIA || usage == AudioUsage.NAVIGATION)
         val chosen = when {
-            videoThin -> videoTuning
-            cushioned -> tuning.withCushion(WIRELESS_CUSHION_MILLIS)
+            usage == AudioUsage.MEDIA -> mediaTuningFor(videoActive)
+            cushioned -> tuning.withCushion(WIRELESS_CUSHION_MILLIS, WIRELESS_EXTRA_HEADROOM_MILLIS)
             else -> tuning
         }
-        stream.player = AudioPlayer(format, stream, chosen, usage)
+        stream.player = AudioPlayer(format, stream, chosen, usage, chosen.gainFor(usage))
         volumes[usage]?.let { stream.player.setVolume(it) }
         streams[laneKey] = stream
         Log.i(
@@ -472,6 +462,8 @@ internal class AudioOutput(
 
         /** 无线时音乐和导航多攒的毫秒数：车机扫描 WiFi 时投屏信道一次停 0.1～0.3 秒，留点余量。 */
         const val WIRELESS_CUSHION_MILLIS = 300
+        /** 无线突发裕量：垫底之外再给硬上限额外加的毫秒数，吸收 2.4 GHz 拥堵时的补包突发，避免频繁撞顶丢音。 */
+        const val WIRELESS_EXTRA_HEADROOM_MILLIS = 900
 
         /** 控制连接上的声音这么久之内收到过，就算还在放。 */
         private const val CONTROL_AUDIO_ACTIVE_MS = 1_500L
